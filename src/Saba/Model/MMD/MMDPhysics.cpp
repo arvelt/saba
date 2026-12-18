@@ -719,21 +719,26 @@ namespace saba
 
 	void MMDRigidBody::SetActivation(bool activation)
 	{
-		if (m_rigidBodyType != RigidBodyType::Kinematic)
+		// btRigidBody::setMotionState はモーションステートの変換で剛体の worldTransform を上書きする。
+		// 状態が変わっていない呼び出し（毎フレームの SetActivation(true) など）で呼ぶと、物理の姿勢が
+		// 前フレームの描画用補間姿勢に戻り、エネルギーが注入される。状態が変わる時だけ呼ぶ
+		if (m_rigidBodyType == RigidBodyType::Kinematic)
 		{
-			if (activation)
-			{
-				m_rigidBody->setCollisionFlags(m_rigidBody->getCollisionFlags() & ~btCollisionObject::CF_KINEMATIC_OBJECT);
-				m_rigidBody->setMotionState(m_activeMotionState.get());
-			}
-			else
-			{
-				m_rigidBody->setCollisionFlags(m_rigidBody->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
-				m_rigidBody->setMotionState(m_kinematicMotionState.get());
-			}
+			return;
+		}
+		const int flags = m_rigidBody->getCollisionFlags();
+		const bool kinematic = (flags & btCollisionObject::CF_KINEMATIC_OBJECT) != 0;
+		if (activation)
+		{
+			if (!kinematic) { return; }
+			m_rigidBody->setCollisionFlags(flags & ~btCollisionObject::CF_KINEMATIC_OBJECT);
+			m_rigidBody->setMotionState(m_activeMotionState.get());
+			m_rigidBody->updateInertiaTensor();	// setMotionState は worldTransform だけを差し替えるので、慣性テンソルを合わせ直す
 		}
 		else
 		{
+			if (kinematic) { return; }
+			m_rigidBody->setCollisionFlags(flags | btCollisionObject::CF_KINEMATIC_OBJECT);
 			m_rigidBody->setMotionState(m_kinematicMotionState.get());
 		}
 	}
@@ -783,7 +788,8 @@ namespace saba
 		btTransform d;
 		d.setFromOpenGLMatrix(&dz[0][0]);
 		const btTransform t = d * m_rigidBody->getWorldTransform();
-		m_rigidBody->setWorldTransform(t);
+		// setWorldTransform は慣性テンソルを更新しない。回転を含む配置でも物理が同じになるよう setCenterOfMassTransform を使う
+		m_rigidBody->setCenterOfMassTransform(t);
 		m_rigidBody->setInterpolationWorldTransform(t);
 		m_rigidBody->setLinearVelocity(btVector3(0, 0, 0));
 		m_rigidBody->setAngularVelocity(btVector3(0, 0, 0));
