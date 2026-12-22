@@ -14,6 +14,7 @@
 #include <btBulletCollisionCommon.h>
 #include <btBulletDynamicsCommon.h>
 
+#include <algorithm>
 #include <cmath>
 
 namespace saba
@@ -156,6 +157,8 @@ namespace saba
 		{
 			m_world->removeRigidBody(m_groundRB.get());
 		}
+		m_rigidBodies.clear();
+		m_localTime = 0.0;
 
 		m_broadphase = nullptr;
 		m_collisionConfig = nullptr;
@@ -188,12 +191,68 @@ namespace saba
 	}
 
 
+	// PucuPucuDance の変更（Issue #336）: 手動サブステップ。
+	// Bullet の stepSimulation に任せると、キネマティック剛体は最初のサブステップで今フレームの終端姿勢へ一気に跳び、
+	// 残りのサブステップではその場に止まる。体が一瞬だけ異常に速く動いて止まる形になるので、
+	// ここで固定刻みごとに分け、キネマティック剛体の姿勢をサブステップごとに前フレームの終点→今フレームの終点で補間して渡す。
+	// 各サブステップのあと、速度の上限を超えた動く剛体だけを骨の今の姿勢へ戻す（安全弁）
 	void MMDPhysics::Update(float time)
 	{
-		if (m_world != nullptr)
+		if (m_world == nullptr)
 		{
-			m_world->stepSimulation(time, m_maxSubStepCount, static_cast<btScalar>(1.0 / m_fps));
+			return;
 		}
+		const btScalar fixed = static_cast<btScalar>(1.0 / m_fps);
+		if (!(fixed > btScalar(0.0)) || !(time > 0.0f))
+		{
+			return;
+		}
+		m_localTime += (double)time;
+		int numSteps = static_cast<int>(m_localTime / (double)fixed);
+		if (numSteps <= 0)
+		{
+			return;
+		}
+		// Bullet と同じく、余り時間を引いてから最大サブステップ数で頭打ちにする（上限を超えた分は捨てる）
+		m_localTime -= (double)numSteps * (double)fixed;
+		if (m_localTime < 0.0) { m_localTime = 0.0; }
+		const int steps = std::min(numSteps, m_maxSubStepCount);
+		if (steps <= 0)
+		{
+			return;
+		}
+
+		for (MMDRigidBody* rb : m_rigidBodies)
+		{
+			if (rb != nullptr && rb->IsKinematicFollower()) { rb->BeginKinematicInterpolation(); }
+		}
+		for (int i = 1; i <= steps; i++)
+		{
+			const float t = (float)i / (float)steps;
+			for (MMDRigidBody* rb : m_rigidBodies)
+			{
+				if (rb != nullptr && rb->IsKinematicFollower()) { rb->ApplyKinematicInterpolation(t); }
+			}
+			// 1 回の呼び出しでちょうど 1 サブステップだけ進める（Bullet 側の余り時間は常に 0 になる）
+			m_world->stepSimulation(fixed, 1, fixed);
+			for (MMDRigidBody* rb : m_rigidBodies)
+			{
+				if (rb != nullptr && rb->RecoverIfOverLimit(this, m_maxLinearSpeed, m_maxAngularSpeed))
+				{
+					m_recoveryCount++;
+				}
+			}
+		}
+		for (MMDRigidBody* rb : m_rigidBodies)
+		{
+			if (rb != nullptr && rb->IsKinematicFollower()) { rb->EndKinematicInterpolation(); }
+		}
+	}
+
+	void MMDPhysics::SetVelocityLimits(float linearMax, float angularMax)
+	{
+		if (linearMax > 0.0f) { m_maxLinearSpeed = linearMax; }
+		if (angularMax > 0.0f) { m_maxAngularSpeed = angularMax; }
 	}
 
 	void MMDPhysics::AddRigidBody(MMDRigidBody * mmdRB)
@@ -203,11 +262,16 @@ namespace saba
 			1 << mmdRB->GetGroup(),
 			mmdRB->GetGroupMask()
 		);
+		if (std::find(m_rigidBodies.begin(), m_rigidBodies.end(), mmdRB) == m_rigidBodies.end())
+		{
+			m_rigidBodies.push_back(mmdRB);
+		}
 	}
 
 	void MMDPhysics::RemoveRigidBody(MMDRigidBody * mmdRB)
 	{
 		m_world->removeRigidBody(mmdRB->GetRigidBody());
+		m_rigidBodies.erase(std::remove(m_rigidBodies.begin(), m_rigidBodies.end(), mmdRB), m_rigidBodies.end());
 	}
 
 	void MMDPhysics::AddJoint(MMDJoint * mmdJoint)
@@ -410,6 +474,96 @@ namespace saba
 
 		void getWorldTransform(btTransform& worldTransform) const override
 		{
+			if (m_hasOverride)
+			{
+				worldTransform = m_override;
+				return;
+			}
+			worldTransform = LiveTransform();
+		}
+
+		void setWorldTransform(const btTransform& worldTransform) override
+		{
+		}
+
+		void Reset() override
+		{
+			// 姿勢合わせ・リセットで骨の姿勢が跳んだときは、前の補間状態を引き継がない
+			m_hasLast = false;
+			m_hasInterpTarget = false;
+			m_hasOverride = false;
+		}
+
+		void ReflectGlobalTransform() override
+		{
+		}
+
+		// 配置の差分だけ動かす（PucuPucuDance の変更。Issue #336）。
+		// 前フレームの終点と補間中の姿勢も同じ差分だけ動かし、配置変更の瞬間に旧位置から滑らないようにする
+		void ShiftTransform(const btTransform& delta) override
+		{
+			if (m_hasLast) { m_last = delta * m_last; }
+			if (m_hasInterpTarget)
+			{
+				m_interpStart = delta * m_interpStart;
+				m_interpTarget = delta * m_interpTarget;
+			}
+			if (m_hasOverride) { m_override = delta * m_override; }
+		}
+
+		// このフレームの終点（骨の今の姿勢）を取り込む
+		void BeginInterpolation()
+		{
+			m_interpTarget = LiveTransform();
+			if (!m_hasLast)
+			{
+				m_last = m_interpTarget;
+				m_hasLast = true;
+			}
+			m_interpStart = m_last;
+			m_hasInterpTarget = true;
+		}
+
+		// 前フレームの終点 → 今フレームの終点を t (0..1) で補間した姿勢を返す
+		void ApplyInterpolation(float t)
+		{
+			if (!m_hasInterpTarget)
+			{
+				return;
+			}
+			if (t >= 1.0f)
+			{
+				m_override = m_interpTarget;
+			}
+			else
+			{
+				btVector3 origin = m_interpStart.getOrigin().lerp(m_interpTarget.getOrigin(), t);
+				btQuaternion qa = m_interpStart.getRotation();
+				btQuaternion qb = m_interpTarget.getRotation();
+				if (qa.dot(qb) < btScalar(0.0)) { qb = -qb; }
+				btQuaternion q = qa.slerp(qb, t);
+				q.normalize();
+				m_override.setOrigin(origin);
+				m_override.setRotation(q);
+			}
+			m_hasOverride = true;
+		}
+
+		// 補間を終え、そのフレームの終点姿勢を読む状態に戻す
+		void EndInterpolation()
+		{
+			if (m_hasInterpTarget)
+			{
+				m_last = m_interpTarget;
+				m_hasLast = true;
+			}
+			m_hasOverride = false;
+			m_hasInterpTarget = false;
+		}
+
+	private:
+		btTransform LiveTransform() const
+		{
 			glm::mat4 m;
 			if (m_node != nullptr)
 			{
@@ -420,24 +574,20 @@ namespace saba
 				m = m_frame * m_offset;
 			}
 			m = InvZ(m);
-			worldTransform.setFromOpenGLMatrix(&m[0][0]);
+			btTransform transform;
+			transform.setFromOpenGLMatrix(&m[0][0]);
+			return transform;
 		}
 
-		void setWorldTransform(const btTransform& worldTransform) override
-		{
-		}
-
-		void Reset() override
-		{
-		}
-
-		void ReflectGlobalTransform() override
-		{
-		}
-
-	private:
 		MMDNode*	m_node;
 		glm::mat4	m_offset;
+		btTransform	m_last;
+		btTransform	m_interpStart;
+		btTransform	m_interpTarget;
+		btTransform	m_override;
+		bool		m_hasLast = false;
+		bool		m_hasInterpTarget = false;
+		bool		m_hasOverride = false;
 	};
 
 	MMDRigidBody::MMDRigidBody()
@@ -749,6 +899,10 @@ namespace saba
 		{
 			m_activeMotionState->Reset();
 		}
+		if (m_kinematicMotionState != nullptr)
+		{
+			m_kinematicMotionState->Reset();
+		}
 	}
 
 	void MMDRigidBody::Reset(MMDPhysics* physics)
@@ -774,6 +928,54 @@ namespace saba
 		m_rigidBody->clearForces();
 	}
 
+	void MMDRigidBody::BeginKinematicInterpolation()
+	{
+		if (m_kinematicMotionState == nullptr) { return; }
+		static_cast<KinematicMotionState*>(m_kinematicMotionState.get())->BeginInterpolation();
+	}
+
+	void MMDRigidBody::ApplyKinematicInterpolation(float t)
+	{
+		if (m_kinematicMotionState == nullptr) { return; }
+		static_cast<KinematicMotionState*>(m_kinematicMotionState.get())->ApplyInterpolation(t);
+	}
+
+	void MMDRigidBody::EndKinematicInterpolation()
+	{
+		if (m_kinematicMotionState == nullptr) { return; }
+		static_cast<KinematicMotionState*>(m_kinematicMotionState.get())->EndInterpolation();
+	}
+
+	bool MMDRigidBody::RecoverIfOverLimit(MMDPhysics* physics, float maxLinearSpeed, float maxAngularSpeed)
+	{
+		if (m_rigidBody == nullptr || physics == nullptr) { return false; }
+		if (m_rigidBody->isStaticOrKinematicObject()) { return false; }
+		const btVector3 v = m_rigidBody->getLinearVelocity();
+		const btVector3 w = m_rigidBody->getAngularVelocity();
+		const bool finite = std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z())
+			&& std::isfinite(w.x()) && std::isfinite(w.y()) && std::isfinite(w.z());
+		const btScalar maxLinear2 = btScalar(maxLinearSpeed) * btScalar(maxLinearSpeed);
+		const btScalar maxAngular2 = btScalar(maxAngularSpeed) * btScalar(maxAngularSpeed);
+		const bool over = !finite
+			|| (maxLinearSpeed > 0.0f && v.length2() > maxLinear2)
+			|| (maxAngularSpeed > 0.0f && w.length2() > maxAngular2);
+		if (!over)
+		{
+			return false;
+		}
+		// その剛体だけを、骨の今の姿勢（初期姿勢）へ戻して速度・力を消す
+		if (m_activeMotionState != nullptr)
+		{
+			m_activeMotionState->Reset();
+			btTransform t;
+			m_activeMotionState->getWorldTransform(t);
+			m_rigidBody->setCenterOfMassTransform(t);
+			m_rigidBody->setInterpolationWorldTransform(t);
+		}
+		Reset(physics);
+		return true;
+	}
+
 	void MMDRigidBody::SetWorldFrame(const glm::mat4& frame)
 	{
 		if (frame == m_frame) { return; }	// 変わらないなら何もしない（速度も消さない）
@@ -797,6 +999,7 @@ namespace saba
 		m_rigidBody->setInterpolationAngularVelocity(btVector3(0, 0, 0));
 		m_rigidBody->clearForces();
 		if (m_activeMotionState != nullptr) { m_activeMotionState->ShiftTransform(d); }
+		if (m_kinematicMotionState != nullptr) { m_kinematicMotionState->ShiftTransform(d); }
 	}
 
 	void MMDRigidBody::ReflectGlobalTransform()

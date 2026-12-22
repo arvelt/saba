@@ -71,6 +71,18 @@ namespace saba
 		void SetWorldFrame(const glm::mat4& frame);
 		const glm::mat4& WorldFrame() const { return m_frame; }
 
+		// キネマティック補間（PucuPucuDance の変更。Issue #336）。
+		// ボーン追従（PMX で Static）の剛体の姿勢を、サブステップごとに前フレームの終点→今フレームの終点で補間して
+		// Bullet のモーションステートへ渡す。手動サブステップ化で体が一瞬だけ速く動いて止まる形を消す
+		bool IsKinematicFollower() const { return m_rigidBodyType == RigidBodyType::Kinematic; }
+		void BeginKinematicInterpolation();
+		void ApplyKinematicInterpolation(float t);
+		void EndKinematicInterpolation();
+
+		// 速度の上限を超えた剛体だけを、骨の今の姿勢へ戻して速度を 0 にする（PucuPucuDance の変更。Issue #336）。
+		// 戻したら true。動く剛体（演算中）だけが対象
+		bool RecoverIfOverLimit(MMDPhysics* physics, float maxLinearSpeed, float maxAngularSpeed);
+
 		glm::mat4 GetTransform();
 
 	private:
@@ -146,6 +158,14 @@ namespace saba
 		void SetBlockCrossOwner(bool block);
 		bool BlockCrossOwner() const;
 
+		// 速度の上限と自動復旧（PucuPucuDance の変更。Issue #336）。
+		// 既定は 300 単位/秒、400 rad/秒。実測の通常のダンスの最大（約 183 単位/秒、211 rad/秒）より十分大きい値
+		void SetVelocityLimits(float linearMax, float angularMax);
+		float MaxLinearSpeed() const { return m_maxLinearSpeed; }
+		float MaxAngularSpeed() const { return m_maxAngularSpeed; }
+		uint64_t RecoveryCount() const { return m_recoveryCount; }
+		void ResetRecoveryCount() { m_recoveryCount = 0; }
+
 	private:
 		std::unique_ptr<btBroadphaseInterface>				m_broadphase;
 		std::unique_ptr<btDefaultCollisionConfiguration>	m_collisionConfig;
@@ -156,9 +176,14 @@ namespace saba
 		std::unique_ptr<btMotionState>						m_groundMS;
 		std::unique_ptr<btRigidBody>						m_groundRB;
 		std::unique_ptr<btOverlapFilterCallback>			m_filterCB;
+		std::vector<MMDRigidBody*>							m_rigidBodies;	// このワールドに入っている剛体（補間と安全弁で使う）
 
 		double	m_fps;
 		int		m_maxSubStepCount;
+		double	m_localTime = 0.0;		// 手動サブステップ用の余り時間（秒）
+		float	m_maxLinearSpeed = 300.0f;
+		float	m_maxAngularSpeed = 400.0f;
+		uint64_t m_recoveryCount = 0;
 	};
 
 }
