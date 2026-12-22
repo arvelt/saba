@@ -128,6 +128,10 @@ namespace saba
 			m_solver.get(),
 			m_collisionConfig.get()
 			);
+		// 手動サブステップ（Issue #336）では 1 回の stepSimulation が常に固定刻み 1 つなので、Bullet の
+		// 遅延モーションステート補間（m_localTime - fixedTimeStep）を有効にすると描画用の姿勢が常に 1 刻み余分に遅れる。
+		// 遅延補間を切って、最後のサブステップの姿勢をそのままモーションステートへ渡す
+		m_world->setLatencyMotionStateInterpolation(false);
 
 		m_world->setGravity(btVector3(0, -9.8f * 10.0f, 0));
 
