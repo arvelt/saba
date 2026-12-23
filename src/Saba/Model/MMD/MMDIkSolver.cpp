@@ -18,6 +18,7 @@ namespace saba
 		, m_limitAngle(glm::pi<float>() * 2.0f)
 		, m_enable(true)
 		, m_baseAnimEnable(true)
+		, m_planeSeed(false)
 	{
 	}
 
@@ -69,45 +70,75 @@ namespace saba
 			return;
 		}
 
-		// Initialize IKChain
-		for (auto& chain : m_chains)
-		{
-			chain.m_prevAngle = glm::vec3(0);
-			chain.m_node->SetIKRotate(glm::quat(1, 0, 0, 0));
-			chain.m_planeModeAngle = 0;
-
-			chain.m_node->UpdateLocalTransform();
-			chain.m_node->UpdateGlobalTransform();
-		}
-
-		float maxDist = std::numeric_limits<float>::max();
-		bool solved = false;
-		for (uint32_t i = 0; i < m_iterateCount; i++)
-		{
-			SolveCore(i);
-
-			auto targetPos = glm::vec3(m_ikTarget->GetGlobalTransform()[3]);
-			auto ikPos = glm::vec3(m_ikNode->GetGlobalTransform()[3]);
-			float dist = glm::length(targetPos - ikPos);
-			if (dist < maxDist)
-			{
-				maxDist = dist;
-				solved = true;
-				for (auto& chain : m_chains)
-				{
-					chain.m_saveIKRot = chain.m_node->GetIKRotate();
-				}
-				if (maxDist <= 1.0e-4f) { break; }
-			}
-		}
-		if (solved)
+		auto initializeChains = [&]()
 		{
 			for (auto& chain : m_chains)
 			{
-				chain.m_node->SetIKRotate(chain.m_saveIKRot);
+				chain.m_prevAngle = glm::vec3(0);
+				chain.m_node->SetIKRotate(glm::quat(1, 0, 0, 0));
+				chain.m_planeModeAngle = 0;
+
 				chain.m_node->UpdateLocalTransform();
 				chain.m_node->UpdateGlobalTransform();
 			}
+		};
+
+		// 通常は目標に十分近づいたら最初の改善しない反復で止める（従来と同じ）。
+		// 目標から遠いまま停滞したときだけ、最良の姿勢を残して反復を続け、抜け道を探す。
+		auto runIterations = [&]() -> float
+		{
+			const float kGoodEnough = 0.5f;
+			float maxDist = std::numeric_limits<float>::max();
+			bool solved = false;
+			auto restoreSaved = [&]()
+			{
+				for (auto& chain : m_chains)
+				{
+					chain.m_node->SetIKRotate(chain.m_saveIKRot);
+					chain.m_node->UpdateLocalTransform();
+					chain.m_node->UpdateGlobalTransform();
+				}
+			};
+			for (uint32_t i = 0; i < m_iterateCount; i++)
+			{
+				SolveCore(i);
+
+				auto targetPos = glm::vec3(m_ikTarget->GetGlobalTransform()[3]);
+				auto ikPos = glm::vec3(m_ikNode->GetGlobalTransform()[3]);
+				float dist = glm::length(targetPos - ikPos);
+				if (dist < maxDist)
+				{
+					maxDist = dist;
+					solved = true;
+					for (auto& chain : m_chains)
+					{
+						chain.m_saveIKRot = chain.m_node->GetIKRotate();
+					}
+				}
+				else if (maxDist <= kGoodEnough)
+				{
+					restoreSaved();
+					return maxDist;
+				}
+			}
+			if (solved)
+			{
+				restoreSaved();
+			}
+			return maxDist;
+		};
+
+		initializeChains();
+		m_planeSeed = false;
+		float dist = runIterations();
+		if (dist > 0.5f)
+		{
+			// 一直線に伸び切った脚などで平面ソルバが曲がれず止まったとき、
+			// 仮の曲げからやり直す（通常の収束したフレームには影響しない）。
+			initializeChains();
+			m_planeSeed = true;
+			runIterations();
+			m_planeSeed = false;
 		}
 	}
 
@@ -453,7 +484,7 @@ namespace saba
 		}
 		const float lenIk = glm::length(chainIkPos);
 		const float lenTarget = glm::length(chainTargetPos);
-		if (iteration == 0)
+		if (m_planeSeed && iteration == 0)
 		{
 			// 足が伸び切って IK 目標と同じ向きに一直線に重なると、曲げる向きの微分が 0 になり
 			// 平面ソルバが曲がれない（目標が届く距離でも読めない）。1 フレームだけ跳ねて

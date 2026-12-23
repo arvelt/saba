@@ -86,6 +86,7 @@ namespace saba
 		float		m_limitAngle;
 		bool		m_enable;
 		bool		m_baseAnimEnable;
+		bool		m_planeSeed;
 
 	};
 }
