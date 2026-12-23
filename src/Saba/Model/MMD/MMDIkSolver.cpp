@@ -81,6 +81,7 @@ namespace saba
 		}
 
 		float maxDist = std::numeric_limits<float>::max();
+		bool solved = false;
 		for (uint32_t i = 0; i < m_iterateCount; i++)
 		{
 			SolveCore(i);
@@ -91,20 +92,21 @@ namespace saba
 			if (dist < maxDist)
 			{
 				maxDist = dist;
+				solved = true;
 				for (auto& chain : m_chains)
 				{
 					chain.m_saveIKRot = chain.m_node->GetIKRotate();
 				}
+				if (maxDist <= 1.0e-4f) { break; }
 			}
-			else
+		}
+		if (solved)
+		{
+			for (auto& chain : m_chains)
 			{
-				for (auto& chain : m_chains)
-				{
-					chain.m_node->SetIKRotate(chain.m_saveIKRot);
-					chain.m_node->UpdateLocalTransform();
-					chain.m_node->UpdateGlobalTransform();
-				}
-				break;
+				chain.m_node->SetIKRotate(chain.m_saveIKRot);
+				chain.m_node->UpdateLocalTransform();
+				chain.m_node->UpdateGlobalTransform();
 			}
 		}
 	}
@@ -365,9 +367,12 @@ namespace saba
 				clampXYZ = glm::clamp(rotXYZ, chain.m_limitMin, chain.m_limitMax);
 
 				clampXYZ = glm::clamp(clampXYZ - chain.m_prevAngle, -m_limitAngle, m_limitAngle) + chain.m_prevAngle;
-				auto r = glm::rotate(glm::quat(1, 0, 0, 0), clampXYZ.x, glm::vec3(1, 0, 0));
+				// Decompose() は Rz * Ry * Rx の順のオイラー角を返すので、組み直しも同じ順にする。
+				// Rx * Ry * Rz で組むと、複数軸の制限を持つボーン（太ももの Y 制限など）で角度が
+				// 食い違い、脚 IK が毎フレーム大きく跳ねる（#336）。
+				auto r = glm::rotate(glm::quat(1, 0, 0, 0), clampXYZ.z, glm::vec3(0, 0, 1));
 				r = glm::rotate(r, clampXYZ.y, glm::vec3(0, 1, 0));
-				r = glm::rotate(r, clampXYZ.z, glm::vec3(0, 0, 1));
+				r = glm::rotate(r, clampXYZ.x, glm::vec3(1, 0, 0));
 				chainRotM = glm::mat3_cast(r);
 				chain.m_prevAngle = clampXYZ;
 
@@ -445,6 +450,22 @@ namespace saba
 		else
 		{
 			newAngle -= angle;
+		}
+		const float lenIk = glm::length(chainIkPos);
+		const float lenTarget = glm::length(chainTargetPos);
+		if (iteration == 0)
+		{
+			// 足が伸び切って IK 目標と同じ向きに一直線に重なると、曲げる向きの微分が 0 になり
+			// 平面ソルバが曲がれない（目標が届く距離でも読めない）。1 フレームだけ跳ねて
+			// 次のフレームで戻るのを防ぐため、目標がひざ〜足首より手前にあるのに角度が
+			// ほぼ 0 なら、制限内の仮の曲げから始める。
+			if (angle < 0.05f && lenIk < lenTarget - 0.05f)
+			{
+				const float limitMin = chain.m_limitMin[RotateAxisIndex];
+				const float limitMax = chain.m_limitMax[RotateAxisIndex];
+				const float seed = glm::clamp(glm::radians(60.0f), limitMin, limitMax);
+				if (std::abs(seed) > std::abs(newAngle)) { newAngle = seed; }
+			}
 		}
 		if (iteration == 0)
 		{
