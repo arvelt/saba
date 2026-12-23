@@ -56,6 +56,8 @@ namespace saba
 		btRigidBody* GetRigidBody() const;
 		uint16_t GetGroup() const;
 		uint16_t GetGroupMask() const;
+		// この剛体が従う（動かす）ボーンのノード（無ければ nullptr）。PucuPucuDance の変更（Issue #336 スライスD）
+		MMDNode* GetNode() const { return m_node; }
 
 		void SetActivation(bool activation);
 		void ResetTransform();
