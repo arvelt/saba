@@ -83,6 +83,16 @@ namespace saba
 		// 戻したら true。動く剛体（演算中）だけが対象
 		bool RecoverIfOverLimit(MMDPhysics* physics, float maxLinearSpeed, float maxAngularSpeed);
 
+		// 物理の強さ（PucuPucuDance の変更。Issue #336）。
+		// 剛体ごとの重力の倍率と、減衰の基準値（読み込み時の PMX の減衰を変換した値）。既定は 1.0 / PMX の値のまま
+		float BaseLinearDamping() const { return m_baseLinearDamping; }
+		float BaseAngularDamping() const { return m_baseAngularDamping; }
+		void SetDamping(float linear, float angular);
+		float GravityScale() const { return m_gravityScale; }
+		void SetGravityScale(float scale);
+		// 剛体の重力を指定した加速度にする（m_gravityScale は変えない）
+		void ApplyGravity(float x, float y, float z);
+
 		glm::mat4 GetTransform();
 
 	private:
@@ -106,6 +116,9 @@ namespace saba
 		MMDNode*	m_node;
 		glm::mat4	m_offsetMat;
 		glm::mat4	m_frame = glm::mat4(1);
+		float		m_baseLinearDamping = 0.0f;
+		float		m_baseAngularDamping = 0.0f;
+		float		m_gravityScale = 1.0f;
 
 		std::string					m_name;
 	};

@@ -266,6 +266,13 @@ namespace saba
 			1 << mmdRB->GetGroup(),
 			mmdRB->GetGroupMask()
 		);
+		// Bullet の addRigidBody は剛体の重力をワールドの既定値で上書きする（PucuPucuDance の変更。Issue #336）。
+		// 物理の強さで剛体ごとに掛けた倍率を入れ直す（入れ直しのたびに保つ）
+		if (mmdRB != nullptr && mmdRB->GetRigidBody() != nullptr)
+		{
+			const btVector3 gravity = m_world->getGravity() * mmdRB->GravityScale();
+			mmdRB->ApplyGravity(gravity.x(), gravity.y(), gravity.z());
+		}
 		if (std::find(m_rigidBodies.begin(), m_rigidBodies.end(), mmdRB) == m_rigidBodies.end())
 		{
 			m_rigidBodies.push_back(mmdRB);
@@ -715,6 +722,9 @@ namespace saba
 		rbInfo.m_friction = pmdRigidBody.m_rigidBodyFriction;
 		rbInfo.m_additionalDamping = true;
 
+		m_baseLinearDamping = rbInfo.m_linearDamping;
+		m_baseAngularDamping = rbInfo.m_angularDamping;
+		m_gravityScale = 1.0f;
 		m_rigidBody = std::make_unique<btRigidBody>(rbInfo);
 		m_rigidBody->setUserPointer(this);
 		m_rigidBody->setSleepingThresholds(0.01f, glm::radians(0.1f));
@@ -833,6 +843,9 @@ namespace saba
 		rbInfo.m_friction = pmxRigidBody.m_friction;
 		rbInfo.m_additionalDamping = true;
 
+		m_baseLinearDamping = rbInfo.m_linearDamping;
+		m_baseAngularDamping = rbInfo.m_angularDamping;
+		m_gravityScale = 1.0f;
 		m_rigidBody = std::make_unique<btRigidBody>(rbInfo);
 		m_rigidBody->setUserPointer(this);
 		m_rigidBody->setSleepingThresholds(0.01f, glm::radians(0.1f));
@@ -930,6 +943,23 @@ namespace saba
 		m_rigidBody->setInterpolationLinearVelocity(btVector3(0, 0, 0));
 		m_rigidBody->setInterpolationAngularVelocity(btVector3(0, 0, 0));
 		m_rigidBody->clearForces();
+	}
+
+	void MMDRigidBody::SetDamping(float linear, float angular)
+	{
+		if (m_rigidBody == nullptr) { return; }
+		m_rigidBody->setDamping(btScalar(linear), btScalar(angular));
+	}
+
+	void MMDRigidBody::SetGravityScale(float scale)
+	{
+		m_gravityScale = scale;
+	}
+
+	void MMDRigidBody::ApplyGravity(float x, float y, float z)
+	{
+		if (m_rigidBody == nullptr) { return; }
+		m_rigidBody->setGravity(btVector3(btScalar(x), btScalar(y), btScalar(z)));
 	}
 
 	void MMDRigidBody::BeginKinematicInterpolation()
