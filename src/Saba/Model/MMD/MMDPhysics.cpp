@@ -16,11 +16,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace saba
 {
+	// 測定用（measure/physics-slice2 のみ。マージしない）
+	static const char* MeasureEnv(const char* name)
+	{
+#pragma warning(suppress : 4996)
+		return std::getenv(name);
+	}
+
 	float ConvertMMDDamping(float damping)
 	{
+		const char* mode = MeasureEnv("PUCU_MEASURE_DAMPING");
+		if (mode && mode[0] == 'r') { return std::min(std::max(damping, 0.0f), 1.0f); }
 		return 1.0f - std::exp(-damping);
 	}
 
@@ -778,6 +788,7 @@ namespace saba
 		if (pmxRigidBody.m_op != PMXRigidbody::Operation::Static)
 		{
 			mass = pmxRigidBody.m_mass;
+			if (const char* v = MeasureEnv("PUCU_MEASURE_MASS_MIN")) { mass = std::max(mass, btScalar(std::atof(v))); }
 		}
 		if (mass != 0)
 		{
