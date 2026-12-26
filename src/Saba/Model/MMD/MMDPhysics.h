@@ -39,6 +39,12 @@ namespace saba
 	// PMX の生値に対して読み込み時に1回だけ呼ぶ。変換後の値を再度この関数へ渡さないこと。
 	float ConvertMMDDamping(float damping);
 
+	// 動く剛体の質量の下限（PucuPucuDance の変更）。極端に軽い剛体があると髪などが大きく伸びるため、
+	// 0 より大きく下限未満の質量は下限に持ち上げる。0 以下は「動かない」などの意味を持つので変えない。
+	// ボーン追従（Static）の剛体には呼ばない。
+	constexpr float kMMDMinDynamicMass = 0.01f;
+	float ApplyMMDMassFloor(float mass);
+
 	class MMDMotionState;
 
 	class MMDRigidBody

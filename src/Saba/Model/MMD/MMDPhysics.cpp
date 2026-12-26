@@ -24,6 +24,11 @@ namespace saba
 		return 1.0f - std::exp(-damping);
 	}
 
+	float ApplyMMDMassFloor(float mass)
+	{
+		return (mass > 0.0f && mass < kMMDMinDynamicMass) ? kMMDMinDynamicMass : mass;
+	}
+
 	class MMDMotionState : public btMotionState
 	{
 	public:
@@ -648,7 +653,7 @@ namespace saba
 		btVector3 localInteria(0, 0, 0);
 		if (pmdRigidBody.m_rigidBodyType != PMDRigidBodyOperation::Static)
 		{
-			mass = pmdRigidBody.m_rigidBodyWeight;
+			mass = ApplyMMDMassFloor(pmdRigidBody.m_rigidBodyWeight);
 		}
 		if (mass != 0)
 		{
@@ -777,7 +782,7 @@ namespace saba
 		btVector3 localInteria(0, 0, 0);
 		if (pmxRigidBody.m_op != PMXRigidbody::Operation::Static)
 		{
-			mass = pmxRigidBody.m_mass;
+			mass = ApplyMMDMassFloor(pmxRigidBody.m_mass);
 		}
 		if (mass != 0)
 		{
